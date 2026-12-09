@@ -3,7 +3,10 @@ from bs4 import BeautifulSoup
 from typing import List, Dict, Optional
 
 class DCScraper:
-    def __init__(self, gallery_id: str, board_type: str = "mgallery"):
+    # Query parameters the app manages itself when building list URLs.
+    MANAGED_QUERY_KEYS = {"id", "page", "s_type", "s_keyword"}
+
+    def __init__(self, gallery_id: str, board_type: str = "mgallery", url: str = ""):
         self.gallery_id = gallery_id
         self.board_type = board_type
         if board_type == "board":
@@ -17,6 +20,31 @@ class DCScraper:
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
         }
         self.gallery_name = ""
+        self.extra_params = self.parse_extra_params(url)
+
+    @classmethod
+    def parse_extra_params(cls, url: str) -> Dict[str, str]:
+        """Return gallery-specific query params from a list URL.
+
+        DCInside list URLs can carry filters such as
+        ``exception_mode=recommend`` (개념글). They must be kept so the TUI
+        requests the same list the configured URL points at.
+        """
+        if not url:
+            return {}
+        import urllib.parse
+        parsed = urllib.parse.urlparse(url)
+        params = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+        return {key: value for key, value in params if key not in cls.MANAGED_QUERY_KEYS}
+
+    def build_list_url(self, page: int = 1, search_type: str = "", keyword: str = "") -> str:
+        """Build a gallery list URL, preserving gallery-specific filters."""
+        import urllib.parse
+        params = {"id": self.gallery_id, "page": page, **self.extra_params}
+        if search_type and keyword:
+            params["s_type"] = search_type
+            params["s_keyword"] = keyword
+        return f"{self.base_url}/lists/?{urllib.parse.urlencode(params)}"
 
     @staticmethod
     def parse_url(url: str):
@@ -38,7 +66,7 @@ class DCScraper:
 
     def fetch_gallery_info(self) -> str:
         """Fetch and return gallery name."""
-        url = f"{self.base_url}/lists/?id={self.gallery_id}"
+        url = self.build_list_url()
         try:
             response = requests.get(url, headers=self.headers, timeout=10)
             response.raise_for_status()
@@ -51,9 +79,7 @@ class DCScraper:
             return self.gallery_id
 
     def get_post_list(self, page: int = 1, search_type: str = "", keyword: str = "") -> List[Dict]:
-        url = f"{self.base_url}/lists/?id={self.gallery_id}&page={page}"
-        if search_type and keyword:
-            url += f"&s_type={search_type}&s_keyword={keyword}"
+        url = self.build_list_url(page=page, search_type=search_type, keyword=keyword)
         try:
             response = requests.get(url, headers=self.headers, timeout=10)
             response.raise_for_status()

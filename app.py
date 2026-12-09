@@ -43,6 +43,16 @@ def load_galleries():
 def save_galleries(galleries):
     with open(GALLERIES_FILE, "w", encoding="utf-8") as f:
         json.dump(galleries, f, ensure_ascii=False, indent=2)
+
+def normalize_gallery_url(url: str) -> str:
+    """Normalize a gallery list URL for comparison, ignoring pagination."""
+    import urllib.parse
+    if not url:
+        return ""
+    parsed = urllib.parse.urlparse(url)
+    query = [(k, v) for k, v in urllib.parse.parse_qsl(parsed.query) if k != "page"]
+    query.sort()
+    return urllib.parse.urlunparse(("", "", parsed.path.rstrip("/"), "", urllib.parse.urlencode(query), ""))
         
 def get_installed_browsers():
     browsers = ["Default"]
@@ -242,13 +252,18 @@ class GallerySelectScreen(Screen):
             self.app.call_from_thread(self.app.notify, "유효한 갤러리 주소가 아닙니다.", severity="error")
             return
             
-        scraper = DCScraper(gallery_id, board_type)
+        scraper = DCScraper(gallery_id, board_type, full_url)
         name = scraper.fetch_gallery_info()
         
         new_gal = {"name": name, "id": gallery_id, "type": board_type, "url": full_url}
         
         for g in self.galleries:
-            if g["id"] == gallery_id and g["type"] == board_type:
+            if g["id"] != gallery_id or g["type"] != board_type:
+                continue
+            existing_url = g.get("url", "")
+            # Treat the same gallery in a different list mode (e.g.
+            # exception_mode=recommend) as a separate entry.
+            if not existing_url or normalize_gallery_url(existing_url) == normalize_gallery_url(full_url):
                 self.app.call_from_thread(self.app.switch_to_gallery, g)
                 return
                 
@@ -294,7 +309,7 @@ class PostListScreen(Screen):
     def __init__(self, gallery_info: dict):
         super().__init__()
         self.gallery_info = gallery_info
-        self.scraper = DCScraper(gallery_info["id"], gallery_info["type"])
+        self.scraper = DCScraper(gallery_info["id"], gallery_info["type"], gallery_info.get("url", ""))
         self.current_post = None
         self.last_viewed_post_id = None
         self.posts_data = []
