@@ -104,7 +104,148 @@ def save_settings(settings):
     with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
         json.dump(settings, f, ensure_ascii=False, indent=2)
 
-class BrowserSelectScreen(ModalScreen):
+APP_VERSION = "v1.3.0"
+
+# Vim-style motions shared by every screen. Korean (dubeolsik) aliases are
+# included so the motions also work when the IME is switched on.
+VIM_BINDINGS = [
+    Binding("j", "vim_down", "Down"),
+    Binding("k", "vim_up", "Up"),
+    Binding("ctrl+d", "vim_half_down", "Half Page Down", show=False),
+    Binding("ctrl+u", "vim_half_up", "Half Page Up", show=False),
+    Binding("ctrl+f", "vim_page_down", "Page Down", show=False),
+    Binding("ctrl+b", "vim_page_up", "Page Up", show=False),
+    Binding("l", "vim_open", "Open"),
+    Binding("ㅓ", "vim_down", "Down", show=False),
+    Binding("ㅏ", "vim_up", "Up", show=False),
+    Binding("ㅣ", "vim_open", "Open", show=False),
+]
+
+
+def vim_move(target, delta: int) -> None:
+    """Move a navigation target (table, option list or scroll view) by rows."""
+    if target is None or delta == 0:
+        return
+    if isinstance(target, DataTable):
+        if target.row_count == 0:
+            return
+        row = max(0, min(target.row_count - 1, target.cursor_row + delta))
+        target.move_cursor(row=row)
+    elif isinstance(target, OptionList):
+        if target.option_count == 0:
+            return
+        current = target.highlighted
+        if current is None:
+            current = 0 if delta > 0 else target.option_count - 1
+        else:
+            current = max(0, min(target.option_count - 1, current + delta))
+        target.highlighted = current
+    elif hasattr(target, "scroll_relative"):
+        target.scroll_relative(y=delta, animate=False)
+
+
+def vim_move_to_edge(target, top: bool) -> None:
+    """Jump a navigation target to its first or last row."""
+    if target is None:
+        return
+    if isinstance(target, DataTable):
+        if target.row_count == 0:
+            return
+        target.move_cursor(row=0 if top else target.row_count - 1)
+    elif isinstance(target, OptionList):
+        if target.option_count == 0:
+            return
+        target.highlighted = 0 if top else target.option_count - 1
+    elif hasattr(target, "scroll_home"):
+        if top:
+            target.scroll_home(animate=False)
+        else:
+            target.scroll_end(animate=False)
+
+
+class VimNavigationMixin:
+    """Vim-style navigation for screens.
+
+    Mixins provide the `action_vim_*` actions wired up by `VIM_BINDINGS`.
+    Each screen implements `vim_target()` to say which widget j/k/g should
+    drive. `G` (shift+g) is handled in `on_key` because terminal key names
+    for shifted letters differ between Textual versions.
+    """
+
+    def vim_target(self):
+        return self.focused
+
+    def _vim_allowed(self) -> bool:
+        # Never steal keystrokes from a text field.
+        return not isinstance(self.focused, Input)
+
+    def _vim_height(self) -> int:
+        target = self.vim_target()
+        try:
+            height = target.size.height
+        except Exception:
+            height = 0
+        return max(1, height - 1)
+
+    def action_vim_down(self) -> None:
+        if self._vim_allowed():
+            vim_move(self.vim_target(), 1)
+
+    def action_vim_up(self) -> None:
+        if self._vim_allowed():
+            vim_move(self.vim_target(), -1)
+
+    def action_vim_top(self) -> None:
+        if self._vim_allowed():
+            vim_move_to_edge(self.vim_target(), top=True)
+
+    def action_vim_bottom(self) -> None:
+        if self._vim_allowed():
+            vim_move_to_edge(self.vim_target(), top=False)
+
+    def action_vim_half_down(self) -> None:
+        if self._vim_allowed():
+            vim_move(self.vim_target(), max(1, self._vim_height() // 2))
+
+    def action_vim_half_up(self) -> None:
+        if self._vim_allowed():
+            vim_move(self.vim_target(), -max(1, self._vim_height() // 2))
+
+    def action_vim_page_down(self) -> None:
+        if self._vim_allowed():
+            vim_move(self.vim_target(), self._vim_height())
+
+    def action_vim_page_up(self) -> None:
+        if self._vim_allowed():
+            vim_move(self.vim_target(), -self._vim_height())
+
+    def action_vim_open(self) -> None:
+        """Activate the current row/option (like Enter)."""
+        if not self._vim_allowed():
+            return
+        target = self.vim_target()
+        for action_name in ("action_select_cursor", "action_select"):
+            action = getattr(target, action_name, None)
+            if callable(action):
+                action()
+                return
+
+    def on_key(self, event: events.Key) -> None:
+        if not self._vim_allowed():
+            return
+        # `g` / `G` are handled here rather than with bindings because
+        # shifted letters arrive as "G", "shift+g" or "g" depending on the
+        # Textual/terminal version.
+        character = getattr(event, "character", None)
+        if event.key in ("G", "shift+g") or character == "G":
+            event.stop()
+            self.action_vim_bottom()
+        elif event.key == "g" or character == "g":
+            event.stop()
+            self.action_vim_top()
+
+
+class BrowserSelectScreen(VimNavigationMixin, ModalScreen):
     """Modal screen for selecting a browser."""
     
     CSS = """
@@ -121,11 +262,16 @@ class BrowserSelectScreen(ModalScreen):
     """
     
     BINDINGS = [
+        *VIM_BINDINGS,
         Binding("escape", "app.pop_screen", "Cancel"),
         Binding("w", "app.pop_screen", "Cancel"),
-        Binding("ㅠ", "app.pop_screen", "Cancel", show=False)
+        Binding("q", "app.pop_screen", "Cancel", show=False),
+        Binding("ㅈ", "app.pop_screen", "Cancel", show=False),
     ]
     
+    def vim_target(self):
+        return self.query_one("#browser_list", OptionList)
+
     def compose(self) -> ComposeResult:
         with Vertical(id="browser_dialog"):
             yield Label("브라우저 선택", classes="title")
@@ -146,7 +292,7 @@ class BrowserSelectScreen(ModalScreen):
         self.app.pop_screen()
 
 
-class ThemeSelectScreen(ModalScreen):
+class ThemeSelectScreen(VimNavigationMixin, ModalScreen):
     """Modal screen for selecting a theme."""
     
     CSS = """
@@ -163,11 +309,16 @@ class ThemeSelectScreen(ModalScreen):
     """
     
     BINDINGS = [
+        *VIM_BINDINGS,
         Binding("escape", "app.pop_screen", "Cancel"),
         Binding("t", "app.pop_screen", "Cancel"),
-        Binding("ㅅ", "app.pop_screen", "Cancel", show=False)
+        Binding("q", "app.pop_screen", "Cancel", show=False),
+        Binding("ㅅ", "app.pop_screen", "Cancel", show=False),
     ]
     
+    def vim_target(self):
+        return self.query_one("#theme_list", OptionList)
+
     def compose(self) -> ComposeResult:
         with Vertical(id="theme_dialog"):
             yield Label("스킨 선택", classes="title")
@@ -186,19 +337,25 @@ class ThemeSelectScreen(ModalScreen):
         self.app.set_theme(theme_name)
         self.app.pop_screen()
 
-class GallerySelectScreen(Screen):
+class GallerySelectScreen(VimNavigationMixin, Screen):
     """Screen for selecting or adding a gallery."""
     
     BINDINGS = [
+        *VIM_BINDINGS,
         Binding("q", "app.quit", "Quit"),
         Binding("ㅂ", "app.quit", "Quit", show=False),
-        Binding("t", "app.toggle_theme_screen", "Theme(t)"),
-        Binding("ㅅ", "app.toggle_theme_screen", "Theme(t)", show=False),
-        Binding("w", "app.toggle_browser_screen", "Browser(w)"),
-        Binding("ㅠ", "app.toggle_browser_screen", "Browser(w)", show=False),
-        Binding("u", "app.update_app", "Update(u)"),
-        Binding("ㅕ", "app.update_app", "Update(u)", show=False)
+        Binding("t", "app.toggle_theme_screen", "Theme"),
+        Binding("ㅅ", "app.toggle_theme_screen", "Theme", show=False),
+        Binding("w", "app.toggle_browser_screen", "Browser"),
+        Binding("ㅈ", "app.toggle_browser_screen", "Browser", show=False),
+        Binding("u", "app.update_app", "Update"),
+        Binding("ㅕ", "app.update_app", "Update", show=False),
+        Binding("a", "add_gallery", "Add"),
+        Binding("escape", "focus_list", "List", show=False),
     ]
+    
+    def vim_target(self):
+        return self.query_one("#gallery_list", OptionList)
     
     def compose(self) -> ComposeResult:
         yield Header()
@@ -211,14 +368,14 @@ class GallerySelectScreen(Screen):
         
     def on_mount(self) -> None:
         self.title = "디시인사이드 뷰어"
-        self.sub_title = "v1.2.1 | Built by Jaden Lee"
+        self.sub_title = f"{APP_VERSION} | Built by Jaden Lee, forked by WonCheol Kim"
         self.galleries = load_galleries()
         self.update_list()
         self.focus_list()
 
     def on_screen_resume(self) -> None:
         self.title = "디시인사이드 뷰어"
-        self.sub_title = "v1.2.1 | Built by Jaden Lee"
+        self.sub_title = f"{APP_VERSION} | Built by Jaden Lee, forked by WonCheol Kim"
         self.focus_list()
 
     def focus_list(self) -> None:
@@ -226,6 +383,15 @@ class GallerySelectScreen(Screen):
         lst.focus()
         if lst.option_count > 0 and lst.highlighted is None:
             lst.highlighted = 0
+
+    def action_focus_list(self) -> None:
+        """Leave the add-gallery field and return to the list (Esc)."""
+        if isinstance(self.focused, Input):
+            self.focus_list()
+
+    def action_add_gallery(self) -> None:
+        """Jump to the add-gallery field (a)."""
+        self.query_one("#new_gallery_input", Input).focus()
         
     def update_list(self):
         option_list = self.query_one("#gallery_list", OptionList)
@@ -280,31 +446,44 @@ class GallerySelectScreen(Screen):
                 self.add_new_gallery(url)
                 event.input.value = ""
 
-class PostListScreen(Screen):
+class PostListScreen(VimNavigationMixin, Screen):
     """Main screen for browsing a specific gallery."""
     
     BINDINGS = [
+        *VIM_BINDINGS,
         Binding("q", "app.quit", "Quit"),
         Binding("ㅂ", "app.quit", "Quit", show=False),
-        Binding("t", "app.toggle_theme_screen", "Theme(t)"),
-        Binding("ㅅ", "app.toggle_theme_screen", "Theme(t)", show=False),
-        Binding("w", "app.toggle_browser_screen", "Browser(w)"),
-        Binding("ㅠ", "app.toggle_browser_screen", "Browser(w)", show=False),
-        Binding("u", "app.update_app", "Update(u)"),
-        Binding("ㅕ", "app.update_app", "Update(u)", show=False),
+        Binding("t", "app.toggle_theme_screen", "Theme"),
+        Binding("ㅅ", "app.toggle_theme_screen", "Theme", show=False),
+        Binding("w", "app.toggle_browser_screen", "Browser"),
+        Binding("ㅈ", "app.toggle_browser_screen", "Browser", show=False),
+        Binding("u", "app.update_app", "Update"),
+        Binding("ㅕ", "app.update_app", "Update", show=False),
         Binding("r", "refresh_list", "Refresh"),
         Binding("ㄱ", "refresh_list", "Refresh", show=False),
         Binding("/", "search", "Search"),
-        Binding("p", "prev", "Prev Page"),
-        Binding("ㅔ", "prev", "Prev Page", show=False),
-        Binding("n", "next", "Next Page"),
-        Binding("ㅜ", "next", "Next Page", show=False),
+        Binding("p", "prev", "Prev"),
+        Binding("ㅔ", "prev", "Prev", show=False),
+        Binding("[", "prev", "Prev", show=False),
+        Binding("n", "next", "Next"),
+        Binding("ㅜ", "next", "Next", show=False),
+        Binding("]", "next", "Next", show=False),
         Binding("o", "open_original_post", "Original", show=False),
         Binding("ㅐ", "open_original_post", "Original", show=False),
-        Binding("escape", "back", "Gallery(Esc)"),
+        Binding("escape", "back", "Back"),
+        Binding("h", "back", "Back", show=False),
+        Binding("ㅗ", "back", "Back", show=False),
         Binding("b", "back", "Back", show=False),
         Binding("ㅠ", "back", "Back", show=False),
     ]
+
+    def vim_target(self):
+        if self._viewer_active():
+            return self.query_one("#post_viewer")
+        return self.query_one(DataTable)
+
+    def _viewer_active(self) -> bool:
+        return self.query_one("#post_viewer").has_class("-active")
 
     def __init__(self, gallery_info: dict):
         super().__init__()
@@ -330,7 +509,10 @@ class PostListScreen(Screen):
 
     def on_mount(self) -> None:
         self.title = f"{self.gallery_info['name']} 갤러리"
-        self.sub_title = "v1.2.1 | Built by Jaden Lee"
+        self.sub_title = f"{APP_VERSION} | Built by Jaden Lee, forked by WonCheol Kim"
+        # The post body is scrolled with j/k (and the arrow keys), so it has
+        # to be able to take focus once it is shown.
+        self.query_one("#post_viewer").can_focus = True
         table = self.query_one(DataTable)
         table.cursor_type = "row"
         table.zebra_stripes = True
@@ -380,7 +562,7 @@ class PostListScreen(Screen):
             if self.last_viewed_post_id == post["id"]:
                 target_row_index = idx
                 
-        self.sub_title = f"페이지 {self.current_page} | v1.2.1 | Built by Jaden Lee"
+        self.sub_title = f"페이지 {self.current_page} | {APP_VERSION} | Built by Jaden Lee, forked by WonCheol Kim"
         table.focus()
         
         if self.last_viewed_post_id:
@@ -388,7 +570,7 @@ class PostListScreen(Screen):
             self.last_viewed_post_id = None
 
     def action_refresh_list(self) -> None:
-        if self.query_one("#post_viewer").has_class("-active"):
+        if self._viewer_active():
             return
         self.query_one("#loading").add_class("-active")
         self.fetch_posts(keyword=self.search_keyword, page=self.current_page)
@@ -400,7 +582,7 @@ class PostListScreen(Screen):
             self.query_one(DataTable).focus()
             return
 
-        if self.query_one("#post_viewer").has_class("-active"):
+        if self._viewer_active():
             self.query_one("#post_viewer").remove_class("-active")
             self.query_one(DataTable).remove_class("-hidden")
             
@@ -408,15 +590,6 @@ class PostListScreen(Screen):
             
             self.current_post = None
             self.current_post_url = ""
-            
-            self.app.bind("p", "prev", description="Prev Page", show=True)
-            self.app.bind("n", "next", description="Next Page", show=True)
-            self.app.bind("r", "refresh_list", description="Refresh", show=True)
-            self.app.bind("/", "search", description="Search", show=True)
-            self.app.bind("escape", "back", description="Gallery(Esc)", show=True)
-            self.app.bind("t", "app.toggle_theme_screen", description="Theme(t)", show=True)
-            self.app.bind("b", "app.toggle_browser_screen", description="Browser(w)", show=True)
-            self.refresh_bindings()
             
             self.query_one(DataTable).focus()
             
@@ -448,7 +621,9 @@ class PostListScreen(Screen):
             header_text = (
                 f"제목: {post_meta['title']}\n"
                 f"작성자: {post_meta['writer']} | 조회: {post_meta['views']} | 추천: {post_meta['recommends']}\n"
-                f"💡 단축키: [ b 또는 Esc : 목록으로 ]  [ p : 이전 글 ]  [ n : 다음 글 ]  [ o : 원글 열기 ]  [ 드래그 선택 후 Cmd+C : 복사 ]"
+                f"💡 단축키: [ h 또는 Esc : 목록으로 ]  [ j / k : 한 줄 ]  [ Ctrl+d / Ctrl+u : 반 페이지 ]  "
+                f"[ g / G : 맨 위·아래 ]  [ p : 이전 글 ]  [ n : 다음 글 ]  [ o : 원글 열기 ]  "
+                f"[ 드래그 선택 후 Cmd+C : 복사 ]"
             )
             self.query_one("#post_header", Static).update(header_text)
             
@@ -465,15 +640,7 @@ class PostListScreen(Screen):
         self.query_one(DataTable).add_class("-hidden")
         viewer = self.query_one("#post_viewer")
         viewer.add_class("-active")
-        
-        self.app.bind("p", "prev", description="Prev Post", show=True)
-        self.app.bind("n", "next", description="Next Post", show=True)
-        self.app.bind("r", "refresh_list", description="Refresh", show=False)
-        self.app.bind("/", "search", description="Search", show=False)
-        self.app.bind("t", "app.toggle_theme_screen", description="Theme", show=False)
-        self.app.bind("b", "app.toggle_browser_screen", description="Browser", show=False)
-        self.app.bind("escape", "back", description="List(Esc)", show=True)
-        self.refresh_bindings()
+        viewer.scroll_home(animate=False)
         
         viewer.focus()
 
@@ -484,13 +651,13 @@ class PostListScreen(Screen):
         self.app.open_url(self.current_post_url)
 
     def action_prev(self) -> None:
-        if self.query_one("#post_viewer").has_class("-active"):
+        if self._viewer_active():
             self._prev_post()
         else:
             self._prev_page()
 
     def action_next(self) -> None:
-        if self.query_one("#post_viewer").has_class("-active"):
+        if self._viewer_active():
             self._next_post()
         else:
             self._next_page()
@@ -521,7 +688,7 @@ class PostListScreen(Screen):
             self.fetch_content(next_post_id)
 
     def action_search(self) -> None:
-        if self.query_one("#post_viewer").has_class("-active"):
+        if self._viewer_active():
             return
         search_input = self.query_one("#search_input", Input)
         if search_input.has_class("-active"):
