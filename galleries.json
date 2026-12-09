@@ -18,21 +18,33 @@
     "url": "https://gall.dcinside.com/mgallery/board/lists?id=ebook"
   },
   {
-    "name": "AI 활용 - 념글",
+    "name": "AI 활용",
     "id": "ai_utilize",
     "type": "mgallery",
     "url": "https://gall.dcinside.com/mgallery/board/lists?id=ai_utilize&exception_mode=recommend"
   },
   {
-    "name": "특이점이 온다 - 념글",
+    "name": "특이점이 온다",
     "id": "thesingularity",
     "type": "mgallery",
     "url": "https://gall.dcinside.com/mgallery/board/lists?id=thesingularity&exception_mode=recommend"
   },
   {
-    "name": "chatting2082",
+    "name": "Hermes_Agent",
     "id": "chatting2082",
     "type": "gallog",
     "url": "https://gallog.dcinside.com/chatting2082/posting"
+  },
+  {
+    "name": "오팔트",
+    "id": "offert4324",
+    "type": "gallog",
+    "url": "https://gallog.dcinside.com/offert4324/posting"
+  },
+  {
+    "name": "김원철",
+    "id": "mostly7682",
+    "type": "gallog",
+    "url": "https://gallog.dcinside.com/mostly7682/posting"
   }
 ]

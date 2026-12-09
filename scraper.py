@@ -1,15 +1,27 @@
+import urllib.parse
+
 import requests
 from bs4 import BeautifulSoup
 from typing import List, Dict, Optional
 
 class DCScraper:
     # Query parameters the app manages itself when building list URLs.
-    MANAGED_QUERY_KEYS = {"id", "page", "s_type", "s_keyword"}
+    MANAGED_QUERY_KEYS = {"id", "page", "p", "s_type", "s_keyword", "keyword"}
+
+    # Gallog (갤로그) is a per-user feed of posts across galleries, hosted at
+    # https://gallog.dcinside.com/<user>/<section>. Its list markup and
+    # pagination (``?p=``) differ from regular gallery boards.
+    GALL_LOG_BASE = "https://gallog.dcinside.com"
+    GALL_LOG_SECTIONS = {"posting", "comment", "scrap", "guestbook"}
 
     def __init__(self, gallery_id: str, board_type: str = "mgallery", url: str = ""):
         self.gallery_id = gallery_id
         self.board_type = board_type
-        if board_type == "board":
+        self.section = "posting"
+        if board_type == "gallog":
+            self.section = self.parse_gallog_section(url)
+            self.base_url = f"{self.GALL_LOG_BASE}/{gallery_id}/{self.section}"
+        elif board_type == "board":
             self.base_url = "https://gall.dcinside.com/board"
         elif board_type == "mini":
             self.base_url = "https://gall.dcinside.com/mini/board"
@@ -32,14 +44,28 @@ class DCScraper:
         """
         if not url:
             return {}
-        import urllib.parse
         parsed = urllib.parse.urlparse(url)
         params = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
         return {key: value for key, value in params if key not in cls.MANAGED_QUERY_KEYS}
 
+    @classmethod
+    def parse_gallog_section(cls, url: str) -> str:
+        """Return the gallog section (posting, comment, …) from a gallog URL."""
+        if not url:
+            return "posting"
+        parts = [part for part in urllib.parse.urlparse(url).path.split("/") if part]
+        if len(parts) >= 2 and parts[1] in cls.GALL_LOG_SECTIONS:
+            return "/".join(parts[1:])
+        return "posting"
+
     def build_list_url(self, page: int = 1, search_type: str = "", keyword: str = "") -> str:
         """Build a gallery list URL, preserving gallery-specific filters."""
-        import urllib.parse
+        if self.board_type == "gallog":
+            params = {**self.extra_params, "p": page}
+            if keyword:
+                params["keyword"] = keyword
+            return f"{self.base_url}?{urllib.parse.urlencode(params)}"
+
         params = {"id": self.gallery_id, "page": page, **self.extra_params}
         if search_type and keyword:
             params["s_type"] = search_type
@@ -49,8 +75,16 @@ class DCScraper:
     @staticmethod
     def parse_url(url: str):
         """Parse DCInside URL and return (gallery_id, board_type)."""
-        import urllib.parse
         parsed = urllib.parse.urlparse(url)
+        parts = [part for part in parsed.path.split("/") if part]
+
+        # Gallog URLs have no ``id`` query parameter: the user name is the
+        # first path segment, e.g. https://gallog.dcinside.com/chatting2082/posting
+        if "gallog" in parsed.netloc or (
+            len(parts) >= 2 and parts[1] in DCScraper.GALL_LOG_SECTIONS
+        ):
+            return (parts[0] if parts else ""), "gallog"
+
         qs = urllib.parse.parse_qs(parsed.query)
         gallery_id = qs.get("id", [""])[0]
         
@@ -65,12 +99,17 @@ class DCScraper:
         return gallery_id, board_type
 
     def fetch_gallery_info(self) -> str:
-        """Fetch and return gallery name."""
+        """Fetch and return gallery name (or gallog nickname)."""
         url = self.build_list_url()
         try:
             response = requests.get(url, headers=self.headers, timeout=10)
             response.raise_for_status()
             soup = BeautifulSoup(response.text, 'html.parser')
+            if self.board_type == "gallog":
+                nick = soup.select_one('.nick_name')
+                name = nick.get_text(strip=True) if nick else self.gallery_id
+                self.gallery_name = name
+                return name
             title = soup.title.string if soup.title else ""
             name = title.split(" - ")[0].replace(" 갤러리", "").strip() if title else self.gallery_id
             self.gallery_name = name
@@ -87,6 +126,9 @@ class DCScraper:
             return []
 
         soup = BeautifulSoup(response.text, 'html.parser')
+        if self.board_type == "gallog":
+            return self._parse_gallog_posts(soup)
+
         posts = []
         trs = soup.select('table.gall_list tbody tr.us-post')
         
@@ -130,8 +172,75 @@ class DCScraper:
             
         return posts
 
-    def get_post_content(self, post_id: str) -> Optional[Dict]:
-        url = f"{self.base_url}/view/?id={self.gallery_id}&no={post_id}"
+    @staticmethod
+    def _parse_gallog_posts(soup) -> List[Dict]:
+        """Parse the post list from a gallog page.
+
+        A gallog entry is a post in *some* gallery, so each item keeps its own
+        gallery name, real post number and permalink; the gallog-local
+        ``data-no`` is used as a unique row key within the feed.
+        """
+        posts = []
+        for li in soup.select('ul.cont_listbox > li'):
+            link = li.select_one('.gall_linkbox a.link') or li.select_one('a.link')
+            if not link:
+                continue
+            href = (link.get('href') or '').strip()
+            if not href:
+                continue
+            if href.startswith('//'):
+                href = 'https:' + href
+            elif href.startswith('/'):
+                href = 'https://gall.dcinside.com' + href
+
+            tit_elem = li.select_one('.galltit strong')
+            if not tit_elem:
+                continue
+            title = tit_elem.get_text(' ', strip=True)
+
+            reply_elem = li.select_one('.galltit .comment_num')
+            comments = reply_elem.get_text(strip=True).strip('[]') if reply_elem else ''
+
+            gall_elem = li.select_one('.nameday .gall_name')
+            gallery = ''
+            if gall_elem:
+                for icon in gall_elem.select('em'):
+                    icon.decompose()
+                gallery = gall_elem.get_text(' ', strip=True)
+
+            date_elem = li.select_one('.nameday .date')
+            date = date_elem.get_text(strip=True) if date_elem else ''
+
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(href).query)
+            post_no = query.get('no', [''])[0]
+            item_no = li.get('data-no') or post_no or href
+
+            posts.append({
+                "id": item_no,
+                "no": post_no or item_no,
+                "title": title,
+                "comments": comments,
+                "gallery": gallery,
+                "date": date,
+                "writer": "",
+                "views": "",
+                "recommends": "",
+                "url": href,
+            })
+
+        return posts
+
+    def get_post_content(self, post_id: str, url: str = "") -> Optional[Dict]:
+        if not url:
+            url = f"{self.base_url}/view/?id={self.gallery_id}&no={post_id}"
+        elif url.startswith('//'):
+            url = 'https:' + url
+
+        # A gallog entry points at a post in another gallery, so the gallery
+        # id and post number have to come from that permalink.
+        url_query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        gallery_id = url_query.get("id", [self.gallery_id])[0]
+        post_no = url_query.get("no", [post_id])[0]
         
         # Need a session to persist cookies if any, though regular requests might work.
         session = requests.Session()
@@ -205,10 +314,10 @@ class DCScraper:
             e_s_n_o = e_s_n_o_match.group(1)
             comment_url = "https://gall.dcinside.com/board/comment/"
             data = {
-                "id": self.gallery_id,
-                "no": post_id,
-                "cmt_id": self.gallery_id,
-                "cmt_no": post_id,
+                "id": gallery_id,
+                "no": post_no,
+                "cmt_id": gallery_id,
+                "cmt_no": post_no,
                 "focus_cno": "",
                 "focus_pno": "",
                 "e_s_n_o": e_s_n_o,

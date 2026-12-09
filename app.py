@@ -50,7 +50,7 @@ def normalize_gallery_url(url: str) -> str:
     if not url:
         return ""
     parsed = urllib.parse.urlparse(url)
-    query = [(k, v) for k, v in urllib.parse.parse_qsl(parsed.query) if k != "page"]
+    query = [(k, v) for k, v in urllib.parse.parse_qsl(parsed.query) if k not in ("page", "p")]
     query.sort()
     return urllib.parse.urlunparse(("", "", parsed.path.rstrip("/"), "", urllib.parse.urlencode(query), ""))
         
@@ -104,7 +104,7 @@ def save_settings(settings):
     with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
         json.dump(settings, f, ensure_ascii=False, indent=2)
 
-APP_VERSION = "v1.3.0"
+APP_VERSION = "v1.4.0"
 
 # Vim-style motions shared by every screen. Korean (dubeolsik) aliases are
 # included so the motions also work when the IME is switched on.
@@ -360,10 +360,10 @@ class GallerySelectScreen(VimNavigationMixin, Screen):
     def compose(self) -> ComposeResult:
         yield Header()
         with Vertical(id="gallery_select_container"):
-            yield Label("디시인사이드 갤러리 선택", classes="title")
+            yield Label("디시인사이드 갤러리 / 갤로그 선택", classes="title")
             yield OptionList(id="gallery_list")
-            yield Label("새 갤러리 추가 (주소 또는 ID 입력 후 Enter)", classes="subtitle")
-            yield Input(placeholder="예: https://gall.dcinside.com/mgallery/board/lists?id=thesingularity", id="new_gallery_input")
+            yield Label("새 갤러리 / 갤로그 추가 (주소 또는 ID 입력 후 Enter)", classes="subtitle")
+            yield Input(placeholder="예: https://gall.dcinside.com/mgallery/board/lists?id=thesingularity 또는 https://gallog.dcinside.com/chatting2082/posting", id="new_gallery_input")
         yield Footer()
         
     def on_mount(self) -> None:
@@ -397,7 +397,8 @@ class GallerySelectScreen(VimNavigationMixin, Screen):
         option_list = self.query_one("#gallery_list", OptionList)
         option_list.clear_options()
         for idx, gal in enumerate(self.galleries):
-            option_list.add_option(Option(f"{gal['name']} 갤러리 ({gal['id']})", id=str(idx)))
+            kind = "갤로그" if gal.get("type") == "gallog" else "갤러리"
+            option_list.add_option(Option(f"{gal['name']} {kind} ({gal['id']})", id=str(idx)))
             
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         idx = int(event.option_id)
@@ -488,6 +489,7 @@ class PostListScreen(VimNavigationMixin, Screen):
     def __init__(self, gallery_info: dict):
         super().__init__()
         self.gallery_info = gallery_info
+        self.is_gallog = gallery_info.get("type") == "gallog"
         self.scraper = DCScraper(gallery_info["id"], gallery_info["type"], gallery_info.get("url", ""))
         self.current_post = None
         self.last_viewed_post_id = None
@@ -508,7 +510,8 @@ class PostListScreen(VimNavigationMixin, Screen):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.title = f"{self.gallery_info['name']} 갤러리"
+        kind = "갤로그" if self.is_gallog else "갤러리"
+        self.title = f"{self.gallery_info['name']} {kind}"
         self.sub_title = f"{APP_VERSION} | Built by Jaden Lee, forked by WonCheol Kim"
         # The post body is scrolled with j/k (and the arrow keys), so it has
         # to be able to take focus once it is shown.
@@ -516,7 +519,12 @@ class PostListScreen(VimNavigationMixin, Screen):
         table = self.query_one(DataTable)
         table.cursor_type = "row"
         table.zebra_stripes = True
-        table.add_columns("ID", "Title", "Comments", "Writer", "Date", "Views", "Rec")
+        if self.is_gallog:
+            # Gallog entries span several galleries and lack writer/view/rec
+            # counters, so show where each post came from instead.
+            table.add_columns("No", "Title", "Comments", "Gallery", "Date")
+        else:
+            table.add_columns("ID", "Title", "Comments", "Writer", "Date", "Views", "Rec")
         
         self.action_refresh_list()
 
@@ -549,16 +557,26 @@ class PostListScreen(VimNavigationMixin, Screen):
         
         target_row_index = 0
         for idx, post in enumerate(posts):
-            table.add_row(
-                post["id"],
-                post["title"],
-                f"[{post['comments']}]" if post['comments'] else "",
-                post["writer"],
-                post["date"],
-                post["views"],
-                post["recommends"],
-                key=post["id"]
-            )
+            if self.is_gallog:
+                table.add_row(
+                    str(post.get("no", post["id"])),
+                    post["title"],
+                    f"[{post['comments']}]" if post['comments'] else "",
+                    post.get("gallery", ""),
+                    post["date"],
+                    key=post["id"]
+                )
+            else:
+                table.add_row(
+                    post["id"],
+                    post["title"],
+                    f"[{post['comments']}]" if post['comments'] else "",
+                    post["writer"],
+                    post["date"],
+                    post["views"],
+                    post["recommends"],
+                    key=post["id"]
+                )
             if self.last_viewed_post_id == post["id"]:
                 target_row_index = idx
                 
@@ -606,7 +624,9 @@ class PostListScreen(VimNavigationMixin, Screen):
 
     @work(exclusive=True, thread=True)
     def fetch_content(self, post_id: str) -> dict:
-        return self.scraper.get_post_content(post_id)
+        post = next((p for p in self.posts_data if p["id"] == post_id), None)
+        post_url = post.get("url", "") if post else ""
+        return self.scraper.get_post_content(post_id, post_url)
 
     def show_post(self, result: dict) -> None:
         if not result:
@@ -618,13 +638,24 @@ class PostListScreen(VimNavigationMixin, Screen):
         
         post_meta = next((p for p in self.posts_data if p["id"] == result["id"]), None)
         if post_meta:
-            header_text = (
-                f"제목: {post_meta['title']}\n"
-                f"작성자: {post_meta['writer']} | 조회: {post_meta['views']} | 추천: {post_meta['recommends']}\n"
+            hints = (
                 f"💡 단축키: [ h 또는 Esc : 목록으로 ]  [ j / k : 한 줄 ]  [ Ctrl+d / Ctrl+u : 반 페이지 ]  "
                 f"[ g / G : 맨 위·아래 ]  [ p : 이전 글 ]  [ n : 다음 글 ]  [ o : 원글 열기 ]  "
                 f"[ 드래그 선택 후 Cmd+C : 복사 ]"
             )
+            if self.is_gallog:
+                header_text = (
+                    f"제목: {post_meta['title']}\n"
+                    f"갤러리: {post_meta.get('gallery', '')} | 날짜: {post_meta.get('date', '')} | "
+                    f"댓글: {post_meta.get('comments', '')}\n"
+                    f"{hints}"
+                )
+            else:
+                header_text = (
+                    f"제목: {post_meta['title']}\n"
+                    f"작성자: {post_meta['writer']} | 조회: {post_meta['views']} | 추천: {post_meta['recommends']}\n"
+                    f"{hints}"
+                )
             self.query_one("#post_header", Static).update(header_text)
             
         markdown_view = self.query_one("#post_content", Markdown)
