@@ -143,6 +143,15 @@ class DCScraper:
                 continue
             
             title = tit_elem.text.strip()
+
+            # 말머리 (e.g. 공지, 일반, 질문). Notice posts pinned at the
+            # top of a gallery carry the 공지 말머리, so mark them in the
+            # title itself to make them stand out in the list (and in the
+            # post header, which reuses this title).
+            subject_elem = tr.select_one('.gall_subject')
+            subject = subject_elem.get_text(strip=True) if subject_elem else ""
+            if subject == "공지" and not title.startswith("[공지]"):
+                title = f"[공지] {title}"
             
             # Comments count
             reply_elem = tr.select_one('.gall_tit a.reply_numbox .reply_num')
@@ -163,6 +172,7 @@ class DCScraper:
             posts.append({
                 "id": gall_num,
                 "title": title,
+                "subject": subject,
                 "comments": comments,
                 "writer": writer,
                 "date": date,

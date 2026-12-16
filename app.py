@@ -104,7 +104,7 @@ def save_settings(settings):
     with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
         json.dump(settings, f, ensure_ascii=False, indent=2)
 
-APP_VERSION = "v1.4.0"
+APP_VERSION = "v1.4.1"
 
 # Vim-style motions shared by every screen. Korean (dubeolsik) aliases are
 # included so the motions also work when the IME is switched on.
