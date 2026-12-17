@@ -24,6 +24,16 @@ DEFAULT_GALLERIES = [
     {"name": "러닝 마이너", "id": "running", "type": "mgallery", "url": "https://gall.dcinside.com/mgallery/board/lists?id=running"}
 ]
 
+def escape_markup(text) -> str:
+    """Escape square brackets so Textual shows them literally.
+
+    Post titles can start with a bracketed prefix such as ``[sway]`` or
+    ``[공지]``. Textual treats ``[sway]`` as a markup style tag and drops
+    it from the output, so user-supplied text must be escaped before it
+    is put into a DataTable cell, Option or Static.
+    """
+    return str(text).replace("[", r"\[")
+
 def request_terminal_size(columns: int = WINDOW_COLUMNS, rows: int = WINDOW_ROWS) -> None:
     if not sys.stdout.isatty():
         return
@@ -104,7 +114,7 @@ def save_settings(settings):
     with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
         json.dump(settings, f, ensure_ascii=False, indent=2)
 
-APP_VERSION = "v1.4.1"
+APP_VERSION = "v1.4.2"
 
 # Vim-style motions shared by every screen. Korean (dubeolsik) aliases are
 # included so the motions also work when the IME is switched on.
@@ -398,7 +408,7 @@ class GallerySelectScreen(VimNavigationMixin, Screen):
         option_list.clear_options()
         for idx, gal in enumerate(self.galleries):
             kind = "갤로그" if gal.get("type") == "gallog" else "갤러리"
-            option_list.add_option(Option(f"{gal['name']} {kind} ({gal['id']})", id=str(idx)))
+            option_list.add_option(Option(escape_markup(f"{gal['name']} {kind} ({gal['id']})"), id=str(idx)))
             
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         idx = int(event.option_id)
@@ -560,18 +570,18 @@ class PostListScreen(VimNavigationMixin, Screen):
             if self.is_gallog:
                 table.add_row(
                     str(post.get("no", post["id"])),
-                    post["title"],
+                    escape_markup(post["title"]),
                     f"[{post['comments']}]" if post['comments'] else "",
-                    post.get("gallery", ""),
+                    escape_markup(post.get("gallery", "")),
                     post["date"],
                     key=post["id"]
                 )
             else:
                 table.add_row(
                     post["id"],
-                    post["title"],
+                    escape_markup(post["title"]),
                     f"[{post['comments']}]" if post['comments'] else "",
-                    post["writer"],
+                    escape_markup(post["writer"]),
                     post["date"],
                     post["views"],
                     post["recommends"],
@@ -645,15 +655,15 @@ class PostListScreen(VimNavigationMixin, Screen):
             )
             if self.is_gallog:
                 header_text = (
-                    f"제목: {post_meta['title']}\n"
-                    f"갤러리: {post_meta.get('gallery', '')} | 날짜: {post_meta.get('date', '')} | "
+                    f"제목: {escape_markup(post_meta['title'])}\n"
+                    f"갤러리: {escape_markup(post_meta.get('gallery', ''))} | 날짜: {post_meta.get('date', '')} | "
                     f"댓글: {post_meta.get('comments', '')}\n"
                     f"{hints}"
                 )
             else:
                 header_text = (
-                    f"제목: {post_meta['title']}\n"
-                    f"작성자: {post_meta['writer']} | 조회: {post_meta['views']} | 추천: {post_meta['recommends']}\n"
+                    f"제목: {escape_markup(post_meta['title'])}\n"
+                    f"작성자: {escape_markup(post_meta['writer'])} | 조회: {post_meta['views']} | 추천: {post_meta['recommends']}\n"
                     f"{hints}"
                 )
             self.query_one("#post_header", Static).update(header_text)
